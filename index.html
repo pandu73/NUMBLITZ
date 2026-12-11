@@ -842,6 +842,11 @@
     sdk: (typeof window !== 'undefined' && window.ytgame) ? window.ytgame : null,
     firstFrameSent: false,
     readySent: false,
+    loadDataCompleted: false,
+
+    isPlayablesEnv() {
+      return Boolean(this.sdk && this.sdk.IN_PLAYABLES_ENV);
+    },
 
     notifyFirstFrame() {
       if (this.firstFrameSent) return;
@@ -882,22 +887,34 @@
     },
 
     async saveData(serialized) {
+      if (!this.loadDataCompleted) return;
+      if (this.isPlayablesEnv()) {
+        try {
+          if (this.sdk?.game?.saveData) {
+            await this.sdk.game.saveData(serialized);
+          }
+        } catch (_) {}
+        return;
+      }
       try { localStorage.setItem(SAVE_KEY, serialized); } catch (_) {}
-      try {
-        if (this.sdk?.game?.saveData) {
-          await this.sdk.game.saveData(serialized);
-        }
-      } catch (_) {}
     },
 
     async loadData() {
-      try {
-        if (this.sdk?.game?.loadData) {
-          const data = await this.sdk.game.loadData();
-          if (data && typeof data === 'string' && data.trim().length > 0) return data;
-        }
-      } catch (_) {}
-      try { return localStorage.getItem(SAVE_KEY); } catch (_) { return null; }
+      let data = null;
+      if (this.isPlayablesEnv()) {
+        try {
+          if (this.sdk?.game?.loadData) {
+            const loaded = await this.sdk.game.loadData();
+            if (loaded && typeof loaded === 'string' && loaded.trim().length > 0) {
+              data = loaded;
+            }
+          }
+        } catch (_) {}
+      } else {
+        try { data = localStorage.getItem(SAVE_KEY); } catch (_) {}
+      }
+      this.loadDataCompleted = true;
+      return data;
     },
 
     bindLifecycle(onAudioChange, onPause, onResume) {
@@ -1423,6 +1440,12 @@
     gameOver() {
       this.tone(280, 110, 0.35, 'sawtooth', 0.11);
     }
+    suspend() {
+      try { if (this.ctx && this.ctx.state === 'running') this.ctx.suspend(); } catch (_) {}
+    }
+    resume() {
+      try { if (this.enabled && this.ctx && this.ctx.state === 'suspended') this.ctx.resume(); } catch (_) {}
+    }
   }
   const sfx = new SoundFX();
 
@@ -1650,6 +1673,7 @@
   const game = {
     active: false,
     paused: false,
+    hostPaused: false,
     over: false,
     phase: 'idle', // 'idle' | 'shooting' | 'wave_merge' | 'gravity'
     aimCol: 2,
@@ -2385,11 +2409,13 @@
     const dt = Math.min(0.05, (ts - lastFrameTs) / 1000);
     lastFrameTs = ts;
 
-    if (game.active && !game.paused) {
-      updateSimulation(dt);
-    }
-    if (game.active) {
-      renderGame(ts / 1000);
+    if (!game.hostPaused) {
+      if (game.active && !game.paused) {
+        updateSimulation(dt);
+      }
+      if (game.active) {
+        renderGame(ts / 1000);
+      }
     }
 
     if (!YTPlayables.firstFrameSent) {
@@ -2560,15 +2586,21 @@
     (enabled) => {
       state.soundEnabled = enabled;
       sfx.enabled = enabled;
+      if (!enabled) sfx.suspend();
+      else if (!game.hostPaused) sfx.resume();
       updateSoundIcons();
     },
     () => {
+      game.hostPaused = true;
+      sfx.suspend();
       if (game.active && !game.over) {
         game.paused = true;
-        saveState();
       }
+      saveState();
     },
     () => {
+      game.hostPaused = false;
+      sfx.resume();
       if (game.active && !game.over && !elModalPause.classList.contains('open') && !elModalMilestone.classList.contains('open')) {
         game.paused = false;
       }
